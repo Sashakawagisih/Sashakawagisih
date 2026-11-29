@@ -5,43 +5,103 @@
 main{max-width:860px;margin:0 auto;padding:24px 16px}
 table{width:100%;border-collapse:collapse} th,td{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left;vertical-align:middle}
 th{font-size:12px;color:var(--muted);font-weight:600}
-td.c{text-align:center;width:64px;white-space:nowrap} td.tok{width:150px} td.key{width:130px} td.alias{width:120px}
+td.c{text-align:center;width:64px;white-space:nowrap} td.key{width:130px} td.alias{width:120px}
 .bar{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center}
-#saved{color:var(--ok);font-size:13px}
-.sites li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid var(--line)}
-.sites{list-style:none;padding:0;margin:0}
+.msg{font-size:13px} .msg.ok{color:var(--ok)} .msg.err{color:#dc2626}
+.list li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid var(--line)}
+.list{list-style:none;padding:0;margin:0}
+.form{display:grid;gap:8px;max-width:360px}
+.log td{font-size:12px}
+section{margin-top:24px}
 @media (max-width:640px){ td.alias, th.alias{display:none} }
 </style></head><body><main>
 <h1>🔒 PII Guard 設定</h1>
-<p class="note">ここに登録した値は、このパソコンのブラウザ内（chrome.storage.local）にだけ保存され、外部には送信されません。AIに渡すのは右の「合言葉」だけです。</p>
+<p class="note">個人情報はマスターパスワードで暗号化して、このパソコンのブラウザ内にだけ保存します。外部には送りません。AIに渡すのは「合言葉」だけです。</p>
 <div class="card" style="margin-top:12px">
   <strong>使い方</strong>
   <ol style="margin:6px 0 0;padding-left:20px">
-    <li>下の表に個人情報を登録して「保存」。</li>
+    <li>マスターパスワードを決めて、個人情報を登録する。</li>
     <li>応募したいサイトを開き、ツールバーの PII Guard から「このサイトで有効にする」。</li>
-    <li>「AIへの指示文をコピー」してAIに貼り付ける。AIは <code>{{住所}}</code> などの合言葉を入力します。</li>
-    <li>送信ボタンが押された瞬間に、拡張機能が本物の値へ置き換えて送ります。</li>
+    <li>「AIへの指示文をコピー」してAIに貼り付ける。AIは <code>{{住所}}</code> などの合言葉を入力する。</li>
+    <li>送信されそうになると、確認ウィンドウが出る。<strong>自分で</strong>「許可して送信」を押すと、本物の値に置き換えて送る。</li>
   </ol>
 </div>
 
-<h2>個人情報</h2>
-<table>
-  <thead><tr><th class="key">項目名（合言葉）</th><th class="alias">英字の別名</th><th>本物の値</th><th class="c">画面で隠す</th><th class="c"></th></tr></thead>
-  <tbody id="rows"></tbody>
-</table>
-<div class="bar">
-  <button id="add">＋ 項目を追加</button>
-  <label class="row" style="font-size:13px"><input type="checkbox" id="reveal"> 値を表示する</label>
-  <span style="flex:1"></span>
-  <span id="saved"></span>
-  <button id="save" class="primary">保存</button>
-</div>
-<p class="note">「画面で隠す」をオンにした値（3文字以上）は、どのサイトでも画面に出てきたら「●●●（項目名）」に置き換わります。都道府県や名前の一部など、ほかの文章にもよく出る値はオフがおすすめです。</p>
-<p class="note">合言葉は <code>{{項目名}}</code> か <code>{{英字の別名}}</code> のどちらでも使えます。メール欄の入力チェックが厳しいサイトでは <code>pii.email@example.com</code> も使えます。</p>
+<!-- パスワード未設定 -->
+<section id="setup" hidden>
+  <h2>マスターパスワードを設定</h2>
+  <p class="note" id="legacynote" hidden>前のバージョンで登録した値（暗号化されていない状態）が見つかりました。パスワードを設定すると、暗号化して移し替えます。</p>
+  <div class="form">
+    <input type="password" id="newpw1" placeholder="パスワード（8文字以上）" autocomplete="new-password">
+    <input type="password" id="newpw2" placeholder="もう一度" autocomplete="new-password">
+    <button id="setupbtn" class="primary">設定する</button>
+    <span id="setupmsg" class="msg"></span>
+  </div>
+  <p class="note">パスワードを忘れると、登録した値は取り出せません（その場合は「すべて削除」から登録し直してください）。</p>
+</section>
 
-<h2>有効にしているサイト</h2>
-<ul id="sites" class="sites"></ul>
-<p class="note" id="nosites">まだありません。ツールバーのボタンからサイトごとに有効にしてください。</p>
+<!-- ロック中 -->
+<section id="locked" hidden>
+  <h2>ロック中</h2>
+  <div class="form">
+    <input type="password" id="pw" placeholder="マスターパスワード" autocomplete="current-password">
+    <button id="unlockbtn" class="primary">ロックを解除</button>
+    <span id="unlockmsg" class="msg"></span>
+  </div>
+</section>
+
+<!-- 解除中 -->
+<section id="editor" hidden>
+  <div class="row" style="justify-content:space-between"><h2 style="margin:0">個人情報</h2><button id="lockbtn">ロックする</button></div>
+  <table style="margin-top:8px">
+    <thead><tr><th class="key">項目名（合言葉）</th><th class="alias">英字の別名</th><th>本物の値</th><th class="c">画面で隠す</th><th class="c"></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <div class="bar">
+    <button id="add">＋ 項目を追加</button>
+    <label class="row" style="font-size:13px"><input type="checkbox" id="reveal"> 値を表示する</label>
+    <span style="flex:1"></span>
+    <span id="saved" class="msg"></span>
+    <button id="save" class="primary">保存</button>
+  </div>
+  <p class="note">「画面で隠す」をオンにした値（3文字以上）は、どのサイトでも画面に出てきたら「●●●（項目名）」に置き換わります。都道府県や名前の一部など、ほかの文章にもよく出る値はオフがおすすめです。</p>
+  <p class="note">合言葉は <code>{{項目名}}</code> か <code>{{英字の別名}}</code> のどちらでも使えます。メール欄の入力チェックが厳しいサイトでは <code>pii.email@example.com</code> も使えます。</p>
+
+  <h2>パスワードの変更</h2>
+  <div class="form">
+    <input type="password" id="oldpw" placeholder="今のパスワード" autocomplete="current-password">
+    <input type="password" id="chpw1" placeholder="新しいパスワード（8文字以上）" autocomplete="new-password">
+    <input type="password" id="chpw2" placeholder="もう一度" autocomplete="new-password">
+    <button id="chpwbtn">変更する</button>
+    <span id="chpwmsg" class="msg"></span>
+  </div>
+</section>
+
+<section>
+  <h2>動作の設定</h2>
+  <label class="row"><input type="checkbox" id="confirmEach"> 送信のたびに確認ウィンドウを出す（おすすめ）</label>
+  <p class="note">オフにすると、ロック解除中は確認なしで置き換えます。ロック中は常に確認ウィンドウが出ます。</p>
+  <label class="row" style="margin-top:6px"><input type="checkbox" id="maskEnabled"> 画面に出た個人情報を隠す（全サイト）</label>
+</section>
+
+<section>
+  <h2>有効にしているサイト</h2>
+  <ul id="sites" class="list"></ul>
+  <p class="note" id="nosites">まだありません。ツールバーのボタンからサイトごとに有効にしてください。</p>
+</section>
+
+<section>
+  <div class="row" style="justify-content:space-between"><h2 style="margin:0">送信履歴</h2><button id="clearlog">履歴を消す</button></div>
+  <p class="note">いつ・どのサイトに・どの項目を送ろうとしたかを記録します（値は記録しません）。</p>
+  <table class="log"><thead><tr><th>日時</th><th>サイト</th><th>項目</th><th>結果</th></tr></thead><tbody id="log"></tbody></table>
+  <p class="note" id="nolog">まだありません。</p>
+</section>
+
+<section>
+  <h2>すべて削除</h2>
+  <p class="note">パスワードと登録した値をすべて消します（有効サイトと履歴は残ります）。</p>
+  <button id="reset">すべて削除する</button>
+</section>
 </main>
 <script src="shared.js"></script>
 <script src="options.js"></script>

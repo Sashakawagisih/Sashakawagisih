@@ -1,44 +1,88 @@
 // コンテンツスクリプト（拡張専用の「隔離された世界」で動く）
-// - 本物の値はこの変数の中だけに置く。ページの JS からも、AI がページの中身を読んでも見えない。
-// - 有効なサイトでは、送信の瞬間に合言葉を本物の値へ置き換える。
+// - 有効なサイトで合言葉入りのフォームが送信されそうになったら、一度止めて承認を求める。
+// - 承認されたら、そのときだけ必要な値を受け取り（20秒で破棄）、送信データだけを置き換える。
 // - 画面に出てきた個人情報は「●●●（住所）」に置き換えて隠す。
 (() => {
   const G = self.PIIGuard;
   const origin = G.originOf(location.href);
+  const PASS_TTL_MS = 20000;
 
-  let fields = [];
   let sites = [];
-  let maskEnabled = true;
-  let lk = G.buildLookup([]);
-  let mask = null;
-  let ready = false;
+  let mask = null; // { re, labels }
 
   const isEnabledSite = () => !!origin && sites.includes(origin);
 
-  function apply(data) {
-    fields = data.fields || [];
-    sites = data.sites || [];
-    maskEnabled = data.maskEnabled !== false;
-    lk = G.buildLookup(fields);
-    mask = maskEnabled ? G.buildMaskRegex(fields) : null;
-    ready = true;
-    scheduleScan(document.documentElement);
+  function loadSettings() {
+    chrome.storage.local.get(['sites'], (d) => { sites = d.sites || []; });
+    chrome.runtime.sendMessage({ type: 'getMask' }).then((r) => {
+      const m = r && r.mask;
+      mask = m ? { re: new RegExp(m.source, m.flags), labels: m.labels } : null;
+      if (mask) scheduleScan(document.documentElement);
+    }).catch(() => {});
   }
-
-  chrome.storage.local.get(['fields', 'sites', 'maskEnabled'], apply);
-  chrome.storage.onChanged.addListener((_c, area) => {
-    if (area === 'local') chrome.storage.local.get(['fields', 'sites', 'maskEnabled'], apply);
+  loadSettings();
+  chrome.storage.onChanged.addListener((c, area) => {
+    if (area === 'local' && (c.sites || c.stateRev || c.maskEnabled || c.fieldsMeta)) loadSettings();
   });
 
-  // ---------- 1. ふつうのフォーム送信：送信データだけを置き換える（画面の欄は合言葉のまま） ----------
+  // ---------- 承認済みパス（短時間だけ有効） ----------
+  let pass = null; // { lk, names:Set, expires }
+  let inflight = null;
+
+  const passValid = () => pass && pass.expires > Date.now();
+  const covers = (names) => passValid() && [...names].every((n) => pass.names.has(n));
+
+  async function ensurePass(names) {
+    if (covers(names)) return true;
+    while (inflight) { await inflight; if (covers(names)) return true; }
+    inflight = (async () => {
+      let r;
+      try { r = await chrome.runtime.sendMessage({ type: 'approve', names: [...names] }); } catch (_) { r = null; }
+      if (r && r.approved) {
+        pass = { lk: G.lookupFromValues(r.values), names: new Set(names), expires: Date.now() + PASS_TTL_MS };
+        setTimeout(() => { if (pass && pass.expires <= Date.now()) pass = null; }, PASS_TTL_MS + 50);
+        return true;
+      }
+      toast(r && r.reason === 'timeout' ? '承認されなかったため送信を止めました' : '送信を止めました（個人情報は送っていません）');
+      return false;
+    })();
+    try { return await inflight; } finally { inflight = null; }
+  }
+
+  function namesInForm(form) {
+    const names = new Set();
+    for (const el of form.elements) {
+      if (typeof el.value === 'string' && el.value) G.extractNames(el.value, names);
+    }
+    return names;
+  }
+
+  // ---------- 1. ふつうのフォーム送信：いったん止めて承認 → 送信し直す ----------
+  window.addEventListener('submit', (e) => {
+    if (!isEnabledSite()) return;
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    const names = namesInForm(form);
+    if (!names.size || covers(names)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const submitter = e.submitter;
+    ensurePass(names).then((ok) => {
+      if (!ok) return;
+      if (submitter && submitter.form === form) form.requestSubmit(submitter);
+      else form.requestSubmit();
+    });
+  }, true);
+
+  // 送信データだけ置き換える（画面の欄は合言葉のまま）
   window.addEventListener('formdata', (e) => {
-    if (!ready || !isEnabledSite()) return;
+    if (!isEnabledSite() || !passValid()) return;
     const fd = e.formData;
     const entries = [];
     let total = 0;
     for (const [k, v] of fd.entries()) {
       if (typeof v === 'string') {
-        const r = G.replaceString(v, lk);
+        const r = G.replaceString(v, pass.lk);
         total += r.count;
         entries.push([k, r.text]);
       } else {
@@ -48,47 +92,50 @@
     if (!total) return;
     for (const k of new Set(entries.map((x) => x[0]))) fd.delete(k);
     for (const [k, v] of entries) fd.append(k, v);
-    toast(total);
+    toast('🔒 合言葉 ' + total + ' 件を本物の値に置き換えて送信しました');
   }, true);
 
-  // ---------- 2. JS（fetch / XHR）で送るフォーム：inject.js からの依頼に応える ----------
-  document.addEventListener('__piiguard_req', (e) => {
+  // ---------- 2. JS（fetch / XHR / form.submit）からの依頼に応える ----------
+  document.addEventListener('__piiguard_req', async (e) => {
     let req;
     try { req = JSON.parse(e.detail); } catch (_) { return; }
-    let total = 0;
-    let items = req.items;
-    if (ready && isEnabledSite()) {
-      items = req.items.map((s) => {
-        const r = G.replaceString(s, lk);
-        total += r.count;
-        return r.text;
-      });
-    }
-    if (total) toast(total);
-    document.dispatchEvent(new CustomEvent('__piiguard_res', {
-      detail: JSON.stringify({ id: req.id, items })
+    const respond = (body) => document.dispatchEvent(new CustomEvent('__piiguard_res', {
+      detail: JSON.stringify(Object.assign({ id: req.id }, body))
     }));
+    const items = Array.isArray(req.items) ? req.items.map(String) : [];
+    if (!isEnabledSite()) return respond({ items });
+    const names = new Set();
+    for (const s of items) G.extractNames(s, names);
+    if (!names.size) return respond({ items });
+    if (!(await ensurePass(names))) return respond({ items, denied: true });
+    let total = 0;
+    const out = items.map((s) => {
+      const r = G.replaceString(s, pass.lk);
+      total += r.count;
+      return r.text;
+    });
+    if (total) toast('🔒 合言葉 ' + total + ' 件を本物の値に置き換えて送信しました');
+    respond({ items: out });
   });
 
   // ---------- 3. 画面に出た個人情報を隠す ----------
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'TEMPLATE']);
-  let pending = new Set();
+  let queue = new Set();
   let timer = null;
 
   function scheduleScan(node) {
-    if (!node) return;
-    pending.add(node);
+    if (!node || !mask) return;
+    queue.add(node);
     if (timer) return;
     timer = setTimeout(() => {
       timer = null;
-      const nodes = pending;
-      pending = new Set();
+      const nodes = queue;
+      queue = new Set();
       for (const n of nodes) scan(n);
     }, 30);
   }
 
   function labelFor(match) {
-    // どのパターンに当たったかでラベルを出す
     mask.re.lastIndex = 0;
     const m = mask.re.exec(match);
     if (!m) return '';
@@ -108,12 +155,12 @@
   }
 
   function maskInput(el) {
+    if (!mask) return;
     if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return;
     if (el.type === 'password' || el.type === 'hidden') return;
     const v = el.value;
-    if (!v) { el.style.removeProperty('-webkit-text-security'); return; }
     mask.re.lastIndex = 0;
-    if (mask.re.test(v)) {
+    if (v && mask.re.test(v)) {
       // 画面表示だけ伏せ字にする（送信される値はそのまま）
       el.style.setProperty('-webkit-text-security', 'disc', 'important');
     } else {
@@ -140,14 +187,13 @@
     }
   }).observe(document, { childList: true, subtree: true, characterData: true });
 
-  document.addEventListener('input', (e) => { if (mask) maskInput(e.target); }, true);
-  document.addEventListener('change', (e) => { if (mask) maskInput(e.target); }, true);
+  document.addEventListener('input', (e) => maskInput(e.target), true);
+  document.addEventListener('change', (e) => maskInput(e.target), true);
 
   // ---------- 通知（値は絶対に表示しない） ----------
   let toastEl = null;
-  function toast(count) {
-    if (window.top !== window) return; // iframe 内では出さない
-    if (!document.body) return;
+  function toast(text) {
+    if (window.top !== window || !document.body) return;
     if (!toastEl) {
       toastEl = document.createElement('div');
       toastEl.setAttribute('data-piiguard', '');
@@ -156,7 +202,7 @@
         'border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,.25);max-width:320px;';
       document.body.appendChild(toastEl);
     }
-    toastEl.textContent = '🔒 PII Guard: 合言葉 ' + count + ' 件を本物の値に置き換えて送信しました';
+    toastEl.textContent = 'PII Guard: ' + text;
     toastEl.style.display = 'block';
     clearTimeout(toastEl._t);
     toastEl._t = setTimeout(() => { toastEl.style.display = 'none'; }, 4000);
