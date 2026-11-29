@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "PII Guard - AIに個人情報を渡さない自動入力",
+  "short_name": "PII Guard",
+  "version": "0.1.0",
+  "description": "AIには {{住所}} のような合言葉だけを入力させ、送信の瞬間にブラウザ内で本物の個人情報へ置き換えます。",
+  "permissions": ["storage", "scripting", "tabs"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["shared.js", "content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "action": { "default_popup": "popup.html", "default_title": "PII Guard" },
+  "options_page": "options.html"
+}
