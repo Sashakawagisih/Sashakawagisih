@@ -63,12 +63,13 @@
 Claude Code（MCP: mcp__claude_code__claude_code）は、呼び出すたびに新しいセッションになり、記憶は残りません。1回の呼び出しは最長300秒で、Bashは使えず、ファイルの読み込みは1回あたり約25,000トークンまでです。
 
 1. 専用フォルダ ~/hitotsubashi-mba/ を作り、Claude Codeを呼ぶときは毎回 cwd に指定し、timeout_seconds: 300 を指定してください。依頼文には毎回「このフォルダの外のファイルや過去のセッション履歴は読まないでください」と書いてください。
-2. ~/hitotsubashi-mba/.claude/settings.json に { "model": "claude-opus-5-5" } を置いてください（設定済みなら不要）。
+2. モデルは設定済み（~/hitotsubashi-mba/.claude/settings.json で claude-opus-5-5 に固定し、MCP経由で確認済み。Claude Code 2.1.330）。この設定を変えないでください。
 3. フォルダの構成：
    CLAUDE.md   Claude Codeの役割（批評と修正文案の提示、指示があれば執筆）、評価基準ファイルの場所、
                「事実は materials/ の原本だけを根拠にする」「推測で事実を補わない」というルール
    materials/  一橋受験に関するMDファイルの原本（要約しない）。2万字を超えるものは内容の切れ目で分割する。
-               index.md に、ファイルごとの内容と主な話題の行番号を書く。公式様式の要点、noteの分析結果も置く。
+               index.md に、ファイルごとの内容と主な話題の行番号を書く。公式様式の要点、noteの分析結果、
+               説明会の記録（教授の発言）も置く。
    work/       ledger.md（根拠台帳。出典は「ファイル名:行番号」）、voice.md（文体）、rubric.md（評価基準）
    drafts/v1/  初稿（書類ごとに1ファイル）
    reviews/    Claude Codeの返答を一字も変えずに保存
